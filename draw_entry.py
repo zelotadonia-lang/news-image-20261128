@@ -1,261 +1,338 @@
 #!/usr/bin/env python3
-"""Draw the news-image-20261128 front page: one day of world news,
-Saturday 28 November 2026. Pure PIL + DejaVu system fonts, deterministic.
+"""Draw the 28 November 2026 world-news front page.
 
-Layout (1024x1024, paper/ink newspaper front page):
-  masthead -> hero story -> region cartogram -> 12 card grid -> "Also today" strip -> footer.
-Every story below was verified as happening, or first reported, on 28 Nov 2026.
+Deterministic: fixed layout, fixed strings, no network, no clock, no
+randomness. Every text block is measured before it is painted; if a
+block does not fit its box the script fails loudly instead of clipping.
 """
+
 import os
+import textwrap
+
 from PIL import Image, ImageDraw, ImageFont
 
-W, H = 1024, 1024
-MARGIN = 28
-CONTENT_W = W - 2 * MARGIN
+CANVAS_W = 1024
+CANVAS_H = 1024
+MARGIN = 30
+INNER = CANVAS_W - 2 * MARGIN  # 964
 
 PAPER = (245, 243, 236)
-INK = (20, 33, 61)
-RED = (166, 30, 30)
-SLATE = (61, 68, 81)
-TILE = (231, 228, 216)
-HAIR = (20, 33, 61)
+INK = (26, 36, 51)
+RED = (176, 32, 32)
+SLATE = (61, 74, 92)
+RULE = (26, 36, 51)
+TILE_BG = (232, 229, 218)
+CARD_LINE = (190, 186, 172)
 
 FONT_DIR = "/usr/share/fonts/truetype/dejavu"
-SERIF_B = os.path.join(FONT_DIR, "DejaVuSerif-Bold.ttf")
-SANS = os.path.join(FONT_DIR, "DejaVuSans.ttf")
-SANS_B = os.path.join(FONT_DIR, "DejaVuSans-Bold.ttf")
+FONT_PLAIN = os.path.join(FONT_DIR, "DejaVuSans.ttf")
+FONT_STRONG = os.path.join(FONT_DIR, "DejaVuSans-Bold.ttf")
 
 
-def font(path, size):
-    return ImageFont.truetype(path, size)
+def font(size, strong=False):
+    return ImageFont.truetype(FONT_STRONG if strong else FONT_PLAIN, size)
 
 
-def wrap(draw, text, fnt, max_w):
-    """Greedy word wrap; returns list of lines, each fitting max_w."""
+def fit_lines(canvas, text, fnt, width, limit):
+    """Wrap text to the given pixel width; fail if it needs more lines."""
     words = text.split()
-    lines, cur = [], ""
+    lines = []
+    current = ""
     for word in words:
-        trial = word if not cur else cur + " " + word
-        if draw.textlength(trial, font=fnt) <= max_w:
-            cur = trial
+        trial = word if not current else current + " " + word
+        if canvas.textlength(trial, font=fnt) <= width:
+            current = trial
         else:
-            if cur:
-                lines.append(cur)
-            cur = word
-    if cur:
-        lines.append(cur)
+            if not current:
+                raise AssertionError("single word wider than box: %r" % word)
+            lines.append(current)
+            current = word
+    if current:
+        lines.append(current)
+    if len(lines) > limit:
+        raise AssertionError(
+            "text needs %d lines, box allows %d: %r" % (len(lines), limit, text)
+        )
     return lines
 
 
-def fit(draw, text, fnt, max_w, max_lines, where):
-    """Wrap and fail loudly if the text does not fit its box."""
-    lines = wrap(draw, text, fnt, max_w)
-    assert len(lines) <= max_lines, f"OVERFLOW in {where}: {lines!r}"
+def paint_lines(canvas, x, y, lines, fnt, colour, leading):
     for line in lines:
-        assert draw.textlength(line, font=fnt) <= max_w, f"TOO WIDE in {where}: {line!r}"
-    return lines
+        canvas.text((x, y), line, font=fnt, fill=colour)
+        y += leading
+    return y
 
 
-HERO = {
-    "label": "THE DAY'S BIG STORY",
-    "headline": "Macy's 100th parade marches, two days late",
-    "body": ("Two days after a storm forced the first postponement in its history, the 100th "
-             "Macy's parade stepped off in New York: 100 balloons, 1,000 clowns, LL Cool J and "
-             "Gloria Gaynor added. Thursday's gusts hit 66 mph at LaGuardia."),
-}
+def paint_block(canvas, x, y, text, fnt, colour, width, limit, leading):
+    lines = fit_lines(canvas, text, fnt, width, limit)
+    return paint_lines(canvas, x, y, lines, fnt, colour, leading)
 
-# (region, count) -- must sum to 36, the total story count.
+
+def hrule(canvas, x, y, width, thick=2):
+    canvas.line([(x, y), (x + width, y)], fill=RULE, width=thick)
+
+
+# ---------------------------------------------------------------- content
+
+MASTHEAD = "THE WORLD IN ONE DAY"
+DATE_LINE = "Saturday, 28 November 2026"
+SUBHEAD = "36 Stories  |  10 Regions  |  14 Fields"
+
+HERO_KICKER = "THE DAY'S BIGGEST STORY  —  NEW YORK"
+HERO_HEAD = "The 100th Macy's Parade marches at last"
+HERO_DECK = (
+    "First parade ever held outside Thanksgiving Day, after a storm "
+    "forced the first postponement in its 100-year history."
+)
+HERO_FACTS = (
+    "100 balloons  ·  1,000 clowns  ·  LL Cool J and Gloria Gaynor added  ·  "
+    "2.5-mile route  ·  Thursday gusts 54 mph in Central Park, 66 mph at "
+    "LaGuardia  ·  record rain 2.18 in"
+)
+
 REGIONS = [
-    ("N. America", 5), ("Europe", 11), ("Middle East", 5), ("E. Asia", 4),
-    ("Oceania", 1), ("Space", 2), ("Africa", 2), ("S. America", 4),
+    ("N. America", 5), ("Europe", 11), ("Middle East", 5),
+    ("E. Asia", 4), ("Oceania", 1),
+    ("Space", 2), ("Africa", 2), ("S. America", 4),
     ("S.E. Asia", 1), ("S. Asia", 1),
 ]
 
-# 12 cards: (tag, headline, detail). Headline <= 2 lines, detail <= 2 lines.
+# headline, detail — stories 2 to 13
 CARDS = [
-    ("KUNAR", "Blast beside Afghan school kills 10",
-     "Depot blast in Asadabad wounds about 110, most of them children. Taliban blame negligence."),
-    ("MYANMAR", "Airstrike on wedding kills about 20",
-     "Military jets hit a wedding venue and a market; dozens dead in days of strikes, witnesses say."),
-    ("GULF OF OMAN", "US disables ship in Iran blockade",
-     "US says the Pacific Archer lost propulsion after warnings; Iran's rial hits a record low."),
-    ("UKRAINE", "Russia claims 1,246 drones downed",
-     "Moscow calls it near a record; Kyiv says nine killed, seven in Nizhyn. Claim unverified."),
-    ("TAIPEI", "Taiwan votes; KMT holds Taipei",
-     "Chiang Wan-an re-elected Taipei mayor; DPP nearly doubles seats. China sends 33 warplanes."),
-    ("MELBOURNE", "Labor loses Victoria after 12 years",
-     "Coalition wins a majority; Jess Wilson set to be Victoria's first woman premier."),
-    ("BERLIN", "Germany passes record 556bn euro budget",
-     "Bundestag votes 317-260; 210.4bn euro new borrowing, second-highest since World War Two."),
-    ("GAZA CITY", "Strike kills two MSF staff in Gaza",
-     "Guards killed outside a clinic late Friday; MSF says 17 of its staff now dead in Gaza."),
-    ("MOMBASA", "Cult leader guilty over 123 deaths",
-     "Court convicts Paul Mackenzie of manslaughter in the Shakahola starvation deaths."),
-    ("PERU", "Army helicopter crash kills eight",
-     "Aircraft went down in the VRAEM valley on a rescue mission; the pilot is the sole survivor."),
-    ("LOS ANGELES", "Magnitude 5 quake off LA coast",
-     "Largest in the area in about 12 years; a plane aborted its landing. No major damage found."),
-    ("NEW YORK", "Wall Street rebounds on Black Friday",
-     "S&P 500 gains 1.6%, Nasdaq 2.31% in a short session; Brent falls to $90.84, gold up 3.75%."),
+    ("Afghan mine blast kills 10 pupils",
+     "Blast at a mine depot beside a school in Asadabad; about 110 hurt, "
+     "mostly children."),
+    ("Myanmar air strike hits wedding",
+     "About 20 killed; witnesses report dozens dead in days of strikes."),
+    ("US seizes ship in Gulf of Oman",
+     "Pacific Archer stopped over the Iran blockade; rial hits record low "
+     "near 3m per dollar."),
+    ("Russia: 1,246 drones downed",
+     "Near-record nightly claim; Kyiv reports 9 dead, 7 in Nizhyn. "
+     "Claim unverified."),
+    ("Taiwan votes in local elections",
+     "KMT holds Taipei; DPP nearly doubles its territory; China sends 33 "
+     "warplanes."),
+    ("Victoria ends 12 years of Labor",
+     "Liberal-National coalition wins a majority; Jess Wilson to be first "
+     "woman premier."),
+    ("Germany passes \u20ac556bn budget",
+     "Approved 317\u2013260, with \u20ac210.4bn new debt, second-highest "
+     "since WWII."),
+    ("Two MSF staff killed in Gaza",
+     "Strike outside a Gaza City clinic; 17 MSF staff now dead in Gaza."),
+    ("Shakahola cult leader convicted",
+     "Mombasa court finds Paul Mackenzie guilty over 123 followers' "
+     "deaths."),
+    ("Peru army helicopter crashes",
+     "Eight dead in a VRAEM valley rescue mission; the pilot is the sole "
+     "survivor."),
+    ("M5 quake off Los Angeles",
+     "Largest in the area in about 12 years; a plane aborts landing; no "
+     "major damage."),
+    ("Markets rally on Black Friday",
+     "S&P 500 +1.6%, Nasdaq +2.31%; Brent $90.84 (\u22123.98%); gold "
+     "$3,668.50 (+3.75%)."),
 ]
 
-# 23 one-line items, each one line in its column: "PLACE - fact".
-STRIP = [
-    "MADRID - Spain votes Sunday; PP leads polls, Vox third",
-    "JERUSALEM - Netanyahu offers rotating premiership to Eisenkot",
-    "KYIV - Zelensky calls Trump-Putin friendship 'strange'",
-    "RIYADH - Houthi missile intercepted; third type in 72 hours",
-    "HAMBURG - Tribunal rejects Argentina bid on Falklands oil, 18-3",
-    "LONDON - UK energy bills to rise 26% in January",
-    "OSLO - Norse Atlantic files for bankruptcy on fuel costs",
-    "ENTEBBE - Uganda starts Africa's first mRNA Ebola vaccine trial",
-    "TIRANA - Student protests turn violent; 30+ injured",
-    "OTTAWA - Top court upholds Quebec religious symbols ban",
-    "S. CHINA - Denisovan remains and unknown lineage found",
-    "GUAYAQUIL - El Nino floods hit Peru and Ecuador; 34 dead",
-    "LONDON - Pensions department confirms cyber-attack attempt",
-    "PYONGYANG - N. Korean hackers launder $6.3bn crypto haul",
-    "LONDON - UK net migration falls to 77,000, lowest in 30 years",
-    "PARIS - S&P cuts France outlook to negative; A+ kept",
-    "BRASILIA - Lula names banker Trabuco finance minister",
-    "SPACE - Black hole jet imaged in detail by telescope array",
-    "SPACE - NASA Escapade probes photograph Earth en route to Mars",
-    "SAN FRANCISCO - OpenAI countersues Apple over trade secrets",
-    "SAO PAULO - Palmeiras win fourth Copa Libertadores, 1-0",
-    "TOKYO - Malinin sets short program world record, 114.81",
-    "LUSAIL - Russell takes pole for Qatar Grand Prix",
+# stories 14 to 36, one short line each
+ALSO = [
+    "Spain votes Sunday; PP leads polls, Vox third.",
+    "Netanyahu offers Eisenkot rotating premiership.",
+    "Zelensky calls Trump\u2013Putin friendship \u201cstrange\u201d.",
+    "Saudi air defence stops Houthi missile to Riyadh.",
+    "Sea tribunal rejects Argentina Falklands bid, 18\u20133.",
+    "UK household energy bills rise 26% in January.",
+    "Norse Atlantic files for bankruptcy.",
+    "Uganda starts Africa\u2019s first mRNA Ebola trial.",
+    "Tirana student protests turn violent; 30+ hurt.",
+    "Canada court upholds Quebec symbols ban.",
+    "Denisovan remains found in southern China.",
+    "El Ni\u00f1o floods hit Peru, Ecuador; 34 dead.",
+    "UK pensions department hit by cyberattack.",
+    "North Korea hackers launder $6.3bn crypto.",
+    "UK net migration falls to 77,000, down 60%.",
+    "S&P cuts France outlook to negative.",
+    "Lula names Trabuco finance minister.",
+    "Telescope images black-hole jet in detail.",
+    "NASA Escapade probes photograph Earth.",
+    "OpenAI countersues Apple over trade secrets.",
+    "Palmeiras win fourth Copa Libertadores, 1\u20130.",
+    "Malinin sets short-program record 114.81.",
+    "Russell takes Qatar GP pole; Norris third.",
 ]
+
+FOOT_DATE = "Every story dated 28 November 2026."
+FOOT_NOTE = (
+    "Research to 00:30 UTC 29 Nov 2026; late US news after that not covered."
+)
+
+
+# ---------------------------------------------------------------- drawing
+
+def draw_masthead(canvas, y):
+    f_title = font(54, strong=True)
+    f_date = font(27, strong=True)
+    f_sub = font(19)
+    w = canvas.textlength(MASTHEAD, font=f_title)
+    canvas.text(((CANVAS_W - w) / 2, y), MASTHEAD, font=f_title, fill=INK)
+    y += 62
+    w = canvas.textlength(DATE_LINE, font=f_date)
+    canvas.text(((CANVAS_W - w) / 2, y), DATE_LINE, font=f_date, fill=RED)
+    y += 34
+    w = canvas.textlength(SUBHEAD, font=f_sub)
+    canvas.text(((CANVAS_W - w) / 2, y), SUBHEAD, font=f_sub, fill=SLATE)
+    y += 28
+    hrule(canvas, MARGIN, y, INNER, 3)
+    return y + 8
+
+
+def draw_parade_art(canvas, x, y, w, h):
+    """Line-art parade: three balloons on strings above a marching band."""
+    canvas.rectangle([x, y, x + w - 1, y + h - 1], outline=CARD_LINE, width=1)
+    cx = x + w // 2
+    # balloon row
+    for i, (bx, r, by) in enumerate([
+            (x + 62, 30, y + 36), (cx, 36, y + 44), (x + w - 62, 30, y + 36)]):
+        canvas.ellipse([bx - r, by - r, bx + r, by + r],
+                       outline=RED if i == 1 else INK, width=2)
+        canvas.line([(bx, by + r), (bx, y + h - 30)], fill=SLATE, width=1)
+    # ground line + marching figures
+    gy = y + h - 22
+    canvas.line([(x + 14, gy), (x + w - 14, gy)], fill=INK, width=2)
+    for fx in range(x + 40, x + w - 30, 46):
+        canvas.line([(fx, gy), (fx, gy - 26)], fill=INK, width=2)
+        canvas.ellipse([fx - 5, gy - 36, fx + 5, gy - 26],
+                       outline=INK, width=2)
+        canvas.line([(fx - 12, gy - 14), (fx + 12, gy - 14)],
+                    fill=INK, width=2)
+    # small flags
+    for fx in range(x + 60, x + w - 40, 90):
+        canvas.line([(fx, gy), (fx, gy - 44)], fill=RED, width=2)
+        canvas.polygon([(fx, gy - 44), (fx + 18, gy - 39), (fx, gy - 34)],
+                       fill=RED)
+
+
+def draw_hero(canvas, y):
+    top = y
+    text_w = 600
+    art_x = MARGIN + text_w + 24
+    art_w = CANVAS_W - MARGIN - art_x
+    f_kick = font(15, strong=True)
+    canvas.text((MARGIN, y), HERO_KICKER, font=f_kick, fill=RED)
+    y += 22
+    y = paint_block(canvas, MARGIN, y, HERO_HEAD, font(30, strong=True),
+                    INK, text_w, 2, 36)
+    y += 4
+    y = paint_block(canvas, MARGIN, y, HERO_DECK, font(16),
+                    SLATE, text_w, 3, 21)
+    y += 6
+    y = paint_block(canvas, MARGIN, y, HERO_FACTS, font(14),
+                    INK, text_w, 3, 19)
+    draw_parade_art(canvas, art_x, top + 4, art_w, 120)
+    return max(y, top + 128) + 6
+
+
+def draw_regions(canvas, y):
+    f_head = font(17, strong=True)
+    canvas.text((MARGIN, y), "WHERE IT HAPPENED", font=f_head, fill=INK)
+    y += 26
+    cols = 5
+    gap = 10
+    tile_w = (INNER - gap * (cols - 1)) // cols
+    tile_h = 40
+    f_name = font(14, strong=True)
+    f_num = font(20, strong=True)
+    for row in range(2):
+        for col in range(cols):
+            name, count = REGIONS[row * cols + col]
+            tx = MARGIN + col * (tile_w + gap)
+            ty = y + row * (tile_h + 8)
+            canvas.rectangle([tx, ty, tx + tile_w - 1, ty + tile_h - 1],
+                           fill=TILE_BG)
+            canvas.text((tx + 10, ty + 11), name, font=f_name, fill=INK)
+            num = str(count)
+            nw = canvas.textlength(num, font=f_num)
+            canvas.text((tx + tile_w - 12 - nw, ty + 9), num,
+                        font=f_num, fill=RED)
+    assert sum(c for _, c in REGIONS) == 36, "region counts must total 36"
+    return y + 2 * tile_h + 8 + 8
+
+
+def draw_cards(canvas, y):
+    f_head = font(17, strong=True)
+    canvas.text((MARGIN, y), "THE DAY IN TWELVE STORIES", font=f_head,
+                fill=INK)
+    y += 26
+    cols = 3
+    gap = 12
+    card_w = (INNER - gap * (cols - 1)) // cols
+    card_h = 72
+    f_title = font(15, strong=True)
+    f_body = font(12)
+    for idx, (head, body) in enumerate(CARDS):
+        row, col = divmod(idx, cols)
+        cx = MARGIN + col * (card_w + gap)
+        cy = y + row * (card_h + 8)
+        canvas.rectangle([cx, cy, cx + card_w - 1, cy + card_h - 1],
+                         outline=CARD_LINE, width=1)
+        canvas.line([(cx, cy), (cx + 4, cy), (cx + 4, cy + card_h - 1)],
+                    fill=RED, width=4)
+        tx = cx + 14
+        ty = paint_block(canvas, tx, cy + 8, head, f_title, INK,
+                         card_w - 26, 1, 19)
+        paint_block(canvas, tx, ty + 2, body, f_body, SLATE,
+                    card_w - 26, 2, 16)
+    return y + 4 * card_h + 3 * 8 + 10
+
+
+def draw_also(canvas, y):
+    f_head = font(17, strong=True)
+    canvas.text((MARGIN, y), "ALSO TODAY", font=f_head, fill=INK)
+    y += 24
+    cols = 3
+    gap = 14
+    col_w = (INNER - gap * (cols - 1)) // cols
+    f_item = font(11)
+    per_col = 8
+    bottom = y
+    for col in range(cols):
+        items = ALSO[col * per_col:(col + 1) * per_col]
+        cx = MARGIN + col * (col_w + gap)
+        cy = y
+        for item in items:
+            cy = paint_block(canvas, cx, cy, item, f_item, INK,
+                             col_w, 2, 14)
+            cy += 1
+        bottom = max(bottom, cy)
+    return bottom + 6
+
+
+def draw_footer(canvas, y):
+    hrule(canvas, MARGIN, y, INNER, 2)
+    y += 8
+    f_a = font(14, strong=True)
+    f_b = font(13)
+    y = paint_block(canvas, MARGIN, y, FOOT_DATE, f_a, INK, INNER, 1, 18)
+    y = paint_block(canvas, MARGIN, y + 2, FOOT_NOTE, f_b, SLATE, INNER, 1, 17)
+    return y
 
 
 def main():
-    img = Image.new("RGB", (W, H), PAPER)
-    d = ImageDraw.Draw(img)
-
-    f_title = font(SERIF_B, 46)
-    f_date = font(SANS_B, 19)
-    f_sub = font(SANS, 15)
-    f_label = font(SANS_B, 11)
-    f_hero = font(SERIF_B, 29)
-    f_body = font(SANS, 15)
-    f_sec = font(SANS_B, 12)
-    f_tile_name = font(SANS, 12)
-    f_tile_num = font(SANS_B, 20)
-    f_tag = font(SANS_B, 10)
-    f_card_head = font(SANS_B, 14)
-    f_card_body = font(SANS, 12)
-    f_strip = font(SANS, 12)
-    f_foot = font(SANS, 11)
-
-    x0 = MARGIN
-    y = 22
-
-    # ---- Masthead ----
-    title = "THE WORLD IN ONE DAY"
-    d.text(((W - d.textlength(title, font=f_title)) / 2, y), title, font=f_title, fill=INK)
-    y += 52
-    date_line = "SATURDAY, 28 NOVEMBER 2026"
-    d.text(((W - d.textlength(date_line, font=f_date)) / 2, y), date_line, font=f_date, fill=INK)
-    y += 24
-    sub = "36 Stories  |  10 Regions  |  14 Fields"
-    d.text(((W - d.textlength(sub, font=f_sub)) / 2, y), sub, font=f_sub, fill=SLATE)
-    y += 22
-    d.line([(x0, y), (W - MARGIN, y)], fill=INK, width=3)
-    d.line([(x0, y + 5), (W - MARGIN, y + 5)], fill=INK, width=1)
-    y += 14
-
-    # ---- Hero ----
-    d.text((x0, y), HERO["label"], font=f_label, fill=RED)
-    y += 16
-    head_lines = fit(d, HERO["headline"], f_hero, CONTENT_W, 1, "hero headline")
-    for line in head_lines:
-        d.text((x0, y), line, font=f_hero, fill=INK)
-        y += 36
-    body_lines = fit(d, HERO["body"], f_body, CONTENT_W, 2, "hero body")
-    for line in body_lines:
-        d.text((x0, y), line, font=f_body, fill=INK)
-        y += 19
-    y += 6
-    d.line([(x0, y), (W - MARGIN, y)], fill=INK, width=1)
-    y += 10
-
-    # ---- Cartogram: stories by region ----
-    d.text((x0, y), "WHERE IT HAPPENED - STORIES BY REGION", font=f_sec, fill=INK)
-    y += 18
-    assert sum(c for _, c in REGIONS) == 36, "region counts must sum to 36"
-    cols, rows = 5, 2
-    gap = 8
-    tile_w = (CONTENT_W - gap * (cols - 1)) // cols
-    tile_h = 42
-    for i, (name, count) in enumerate(REGIONS):
-        r, c = divmod(i, cols)
-        tx = x0 + c * (tile_w + gap)
-        ty = y + r * (tile_h + gap)
-        d.rectangle([tx, ty, tx + tile_w, ty + tile_h], fill=TILE)
-        num = str(count)
-        nw = d.textlength(num, font=f_tile_num)
-        d.text((tx + 10, ty + 10), num, font=f_tile_num, fill=RED)
-        d.text((tx + 10 + nw + 8, ty + 13), name, font=f_tile_name, fill=INK)
-    y += rows * tile_h + (rows - 1) * gap + 8
-    d.line([(x0, y), (W - MARGIN, y)], fill=INK, width=1)
-    y += 10
-
-    # ---- 12 cards, 3 x 4 ----
-    d.text((x0, y), "THE DAY IN BRIEF", font=f_sec, fill=INK)
-    y += 18
-    card_gap = 12
-    card_w = (CONTENT_W - card_gap * 2) // 3
-    card_h = 86
-    row_gap = 8
-    for i, (tag, head, detail) in enumerate(CARDS):
-        r, c = divmod(i, 3)
-        cx = x0 + c * (card_w + card_gap)
-        cy = y + r * (card_h + row_gap)
-        pad = 8
-        inner = card_w - 2 * pad
-        d.rectangle([cx, cy, cx + card_w, cy + card_h], outline=INK, width=1)
-        d.text((cx + pad, cy + 6), tag, font=f_tag, fill=RED)
-        hy = cy + 20
-        for line in fit(d, head, f_card_head, inner, 2, f"card {i} headline"):
-            d.text((cx + pad, hy), line, font=f_card_head, fill=INK)
-            hy += 17
-        by = hy + 2
-        for line in fit(d, detail, f_card_body, inner, 2, f"card {i} detail"):
-            d.text((cx + pad, by), line, font=f_card_body, fill=SLATE)
-            by += 15
-    y += 4 * card_h + 3 * row_gap + 8
-    d.line([(x0, y), (W - MARGIN, y)], fill=INK, width=1)
-    y += 10
-
-    # ---- "Also today" strip, 2 columns ----
-    d.text((x0, y), "ALSO TODAY", font=f_sec, fill=INK)
-    y += 18
-    col_w = (CONTENT_W - 24) // 2
-    col2_x = x0 + col_w + 24
-    per_col = (len(STRIP) + 1) // 2
-    row_h = 14
-    for i, item in enumerate(STRIP):
-        col = 0 if i < per_col else 1
-        row = i if col == 0 else i - per_col
-        ix = x0 if col == 0 else col2_x
-        iy = y + row * row_h
-        lines = fit(d, item, f_strip, col_w, 1, f"strip {i}")
-        d.text((ix, iy), "- " + lines[0], font=f_strip, fill=INK)
-    y += per_col * row_h + 6
-    d.line([(x0, y), (W - MARGIN, y)], fill=INK, width=1)
-    y += 8
-
-    # ---- Footer ----
-    foot1 = "Every story dated 28 November 2026. Sources: AP, Reuters, BBC, AFP, Guardian, France 24, Al Jazeera."
-    foot2 = "Research to 00:30 UTC 29 Nov 2026; late US news after that not covered."
-    for line in (foot1, foot2):
-        lines = fit(d, line, f_foot, CONTENT_W, 1, "footer")
-        d.text((x0, y), lines[0], font=f_foot, fill=SLATE)
-        y += 15
-
-    assert y <= H, f"page overflow: footer ends at y={y}"
-    out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "entry.png")
-    img.save(out, format="PNG", optimize=True)
-    print("wrote", out, os.path.getsize(out), "bytes; footer ends y =", y)
+    img = Image.new("RGB", (CANVAS_W, CANVAS_H), PAPER)
+    canvas = ImageDraw.Draw(img)
+    y = 26
+    y = draw_masthead(canvas, y)
+    y = draw_hero(canvas, y)
+    y = draw_regions(canvas, y)
+    y = draw_cards(canvas, y)
+    y = draw_also(canvas, y)
+    y = draw_footer(canvas, y)
+    assert y <= CANVAS_H - 8, "layout overflows canvas: bottom=%d" % y
+    out = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                       "entry.png")
+    img.save(out, optimize=True)
+    print("wrote %s (%dx%d)" % (out, CANVAS_W, CANVAS_H))
 
 
 if __name__ == "__main__":
